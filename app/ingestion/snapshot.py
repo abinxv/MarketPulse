@@ -23,27 +23,38 @@ TICKERS = [
     "WMT", "KO", "DIS",
     "BA",
 ]  # fmt: skip
+# Companies whose filings moved to a new CIK (e.g. a holding-company
+# restructuring). Older filings stay under the old CIK, so we read both.
+PREVIOUS_CIKS = {"XOM": ["0000034088"]}
 BENCHMARK = "SPY"  # S&P 500 ETF: "the market", for return-vs-market later
 
 AS_OF = date(2026, 11, 27)  # snapshot cutoff: nothing filed or traded after this
 KEEP_LATEST = {"10-K": 2, "10-Q": 4}  # 2 annual reports to compare year over year
 EIGHT_K_LOOKBACK = timedelta(days=365)  # 8-Ks are events: keep the last year's
 PRICES_START = date(2024, 1, 1)  # covers every kept filing with room before it
+HISTORY_START = date(2024, 11, 1)  # how far back to page through EDGAR: 2 annual cycles
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / "data" / "raw" / "manifest.json"
 
 
-def select_filings(submissions: dict, as_of: date) -> list[edgar.Filing]:
-    """Pick which filings go in the snapshot (pure function, testable offline)."""
+def select_filings(histories: list[dict], as_of: date) -> list[edgar.Filing]:
+    """Pick which filings go in the snapshot (pure function, testable offline).
+
+    histories: one submissions JSON per CIK the company has filed under.
+    """
+
+    def newest_first(form: str) -> list[edgar.Filing]:
+        # Keyed by accession: a filing listed under both an old and a new CIK
+        # (co-registrants) must only be counted once.
+        unique = {f.accession: f for h in histories for f in edgar.parse_filings(h, form)}
+        return sorted(unique.values(), key=lambda f: f.filed_at, reverse=True)
+
     selected: list[edgar.Filing] = []
     for form, keep in KEEP_LATEST.items():
-        filings = [f for f in edgar.parse_filings(submissions, form) if f.filed_at <= as_of]
-        selected += filings[:keep]  # newest first
+        selected += [f for f in newest_first(form) if f.filed_at <= as_of][:keep]
     selected += [
-        f
-        for f in edgar.parse_filings(submissions, "8-K")
-        if as_of - EIGHT_K_LOOKBACK <= f.filed_at <= as_of
+        f for f in newest_first("8-K") if as_of - EIGHT_K_LOOKBACK <= f.filed_at <= as_of
     ]
     return selected
 
@@ -64,10 +75,13 @@ def build_snapshot() -> dict:
 
     for ticker in TICKERS:
         cik = edgar.ticker_to_cik(ticker, ticker_map)
-        submissions = edgar.fetch_submissions(cik)
-        companies.append({"ticker": ticker, "cik": cik, "name": submissions["name"]})
+        histories = [
+            edgar.fetch_submissions(c, since=HISTORY_START)
+            for c in [cik, *PREVIOUS_CIKS.get(ticker, [])]
+        ]
+        companies.append({"ticker": ticker, "cik": cik, "name": histories[0]["name"]})
 
-        selected = select_filings(submissions, AS_OF)
+        selected = select_filings(histories, AS_OF)
         for filing in selected:
             path = edgar.download_filing(ticker, filing)
             filings.append(_filing_record(ticker, filing, path))

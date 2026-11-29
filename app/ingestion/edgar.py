@@ -14,6 +14,7 @@ load_dotenv()
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
+SUBMISSIONS_PAGE_URL = "https://data.sec.gov/submissions/{name}"  # older filings
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik_int}/{accession}/{doc}"
 
 # <repo>/data/raw, anchored to this file so it works from any working directory.
@@ -105,9 +106,34 @@ def ticker_to_cik(ticker: str, ticker_map: dict[str, str] | None = None) -> str:
         raise ValueError(f"Unknown ticker: {ticker}") from None
 
 
-def fetch_submissions(cik: str) -> dict:
-    """Download a company's EDGAR submission history (name, recent filings, ...)."""
-    return _get(SUBMISSIONS_URL.format(cik=cik)).json()
+def merge_pages(submissions: dict, pages: list[dict]) -> dict:
+    """Append older-filing pages to submissions["filings"]["recent"] (pure function).
+
+    "recent" holds only the newest ~1000 filings. Busy filers (big banks file
+    thousands of prospectuses) push their 10-Ks out of it into extra pages,
+    which have the same columns. Pages come newest first, so order is kept.
+    """
+    recent = {col: list(values) for col, values in submissions["filings"]["recent"].items()}
+    for page in pages:
+        for col in recent:
+            recent[col] += page.get(col, [""] * len(page["form"]))
+    return {**submissions, "filings": {**submissions["filings"], "recent": recent}}
+
+
+def fetch_submissions(cik: str, since: date | None = None) -> dict:
+    """Download a company's EDGAR submission history (name, filings, ...).
+
+    With `since`, also fetch the older pages that reach back to that date.
+    """
+    submissions = _get(SUBMISSIONS_URL.format(cik=cik)).json()
+    if since is None:
+        return submissions
+    pages = [
+        _get(SUBMISSIONS_PAGE_URL.format(name=f["name"])).json()
+        for f in submissions["filings"].get("files", [])
+        if date.fromisoformat(f["filingTo"]) >= since
+    ]
+    return merge_pages(submissions, pages)
 
 
 def parse_filings(submissions: dict, form: str) -> list[Filing]:

@@ -76,3 +76,52 @@ def test_8k_items_use_decimal_numbers() -> None:
 
 def test_no_headings_gives_no_sections() -> None:
     assert split_sections(html_to_text("<p>Just a cover page.</p>"), "8-K") == []
+
+
+def test_running_page_header_is_ignored() -> None:
+    # "Item 7" printed at the top of every page, followed by different body text.
+    html = (
+        "<p>Item 7. MD&amp;A</p><p>Intro.</p>"
+        "<p>Item 7</p><p>Revenue grew.</p>"
+        "<p>Item 7</p><p>Costs fell.</p>"
+        "<p>Item 7</p><p>Cash rose.</p>"
+        "<p>Item 8. Financial Statements</p><p>Tables.</p>"
+    )
+    sections = {s.item: s for s in split_sections(html_to_text(html), "10-K")}
+    assert sections["7"].title == "MD&A"
+    assert "Cash rose." in sections["7"].text
+
+
+def test_quoted_cross_reference_is_ignored() -> None:
+    html = (
+        "<p>Item 2. MD&amp;A</p><p>See</p>"
+        "<p>Item 1A. Risk Factors</p><p>\" in our annual report.</p>"
+        "<p>Margins fell.</p>"
+    )
+    sections = {s.item: s for s in split_sections(html_to_text(html), "10-K")}
+    assert list(sections) == ["2"]
+    assert "Margins fell." in sections["2"].text
+
+
+def test_bare_labels_repeated_in_toc_and_body_are_kept() -> None:
+    # Label and title in separate cells, in both the TOC and the body.
+    html = (
+        "<p>PART I</p><p>Item 2.</p><p>MD&amp;A</p>"
+        "<p>PART II</p><p>Item 2.</p><p>Share Repurchases</p>"
+        "<p>PART I</p><p>Item 2.</p><p>MD&amp;A</p><p>Sales rose.</p>"
+        "<p>PART II</p><p>Item 2.</p><p>Share Repurchases</p><p>None.</p>"
+    )
+    sections = {s.item: s for s in split_sections(html_to_text(html), "10-Q")}
+    assert "Sales rose." in sections["I-2"].text
+
+
+def test_item_word_split_from_its_number_is_rejoined() -> None:
+    html = "<span>Item</span><span>5.02.</span><p>CFO resigned.</p>"
+    sections = split_sections(html_to_text(html), "8-K")
+    assert [s.item for s in sections] == ["5.02"]
+
+
+def test_10q_without_part_i_heading_defaults_to_part_i() -> None:
+    html = "<p>Item 2. MD&amp;A</p><p>Sales rose.</p><p>Part II</p><p>Item 1A. Risk Factors</p>"
+    sections = split_sections(html_to_text(html), "10-Q")
+    assert [s.item for s in sections] == ["I-2", "II-1A"]
