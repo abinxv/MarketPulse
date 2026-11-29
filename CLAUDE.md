@@ -32,4 +32,5 @@ Streamlit, Docker.
 
 ## Current status
 
-Day 0 in progress.
+Phase 1 done; Phase 2 next. See [docs/HANDOFF.md](docs/HANDOFF.md) for the phase plan,
+setup steps, decisions and known limitations.
