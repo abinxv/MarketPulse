@@ -1,3 +1,11 @@
 notes for abinav (me) not for claude:
 
 - goal for 24/11/26: learn what this project does and all tech stacks involved
+
+
+ai coding workflow
+1. grill-with-docs
+2. to-spec
+3. to-tickets
+4. implement
+5. code review
