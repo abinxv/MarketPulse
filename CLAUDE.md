@@ -5,7 +5,7 @@ retrieves evidence, computes numbers in code, and answers with chunk-level
 citations. A 10-day learning and portfolio project; a research/education tool,
 not investment advice.
 
-Full plan, roadmap and learning split: [docs/PLAN.md](docs/PLAN.md)
+Full plan, roadmap and learning approach: [docs/PLAN.md](docs/PLAN.md)
 
 ## Stack
 
@@ -19,8 +19,9 @@ Streamlit, Docker.
 - No causation claims (never say sentiment or news *caused* a price move).
 - Type hints on all functions.
 - pytest for logic.
-- Respect the learning split in docs/PLAN.md: for those parts give signatures
-  and hints only, then review what the user writes.
+- Claude writes all the code. At the end of each phase, hold a review: explain
+  each module's purpose and key decisions, list known limitations, and give
+  3–4 interview-style questions (see "Learning approach" in docs/PLAN.md).
 
 ## How to work
 
@@ -34,3 +35,17 @@ Streamlit, Docker.
 
 Phase 1 done; Phase 2 next. See [docs/HANDOFF.md](docs/HANDOFF.md) for the phase plan,
 setup steps, decisions and known limitations.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on abinxv/MarketPulse (via `gh`). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default label vocabulary (needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.

@@ -12,8 +12,7 @@ the project without the earlier chat. Read it together with `CLAUDE.md` and
 ## 1. Instructions for Claude (read first)
 
 - **Current state:** Phase 1 is done, reviewed and pushed. **Next up: Phase 2.**
-- **Learning split changed.** The user decided Claude writes *everything*, including the parts
-  `CLAUDE.md` / `docs/PLAN.md` list as "user writes". At the end of each phase,
+- **Claude writes all the code** (see "Learning approach" in `docs/PLAN.md`). At the end of each phase,
   hold a review: explain each module's purpose and key decisions, list known
   limitations, and give 3–4 "could you explain this in an interview?" questions.
 - **Nothing gets cut.** The user said not to drop anything from the plan.
