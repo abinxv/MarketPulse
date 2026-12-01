@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: mp
       POSTGRES_DB: marketpulse
     ports:
-      - "5432:5432"
+      - "5433:5432"  # host 5433: a native Windows Postgres may already own 5432
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

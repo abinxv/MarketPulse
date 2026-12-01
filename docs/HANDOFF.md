@@ -67,7 +67,7 @@ Create `.env`: copy `.env.example` to `.env`, then set your real name and email.
 SEC requires a contact in every request:
 
 ```
-DATABASE_URL=postgresql://mp:mp@localhost:5432/marketpulse
+DATABASE_URL=postgresql://mp:mp@localhost:5433/marketpulse
 SEC_USER_AGENT="Your Name your@email.com"
 ```
 
@@ -76,6 +76,18 @@ Start Postgres + pgvector, and create a throwaway test database:
 ```bash
 docker compose up -d db
 docker exec marketpulse-db psql -U mp -d marketpulse -c "CREATE DATABASE marketpulse_test;"
+```
+
+The DB is published on host port **5433**, not 5432: this laptop also runs a native
+Windows Postgres (`postgresql-x64-19`) on 5432, which would answer instead of Docker.
+
+**Windows: Docker Desktop won't start** ("The file cannot be accessed by the system"
+on a `.sock` file or `dockerInference`): on this Windows build, leftover AF_UNIX
+socket files can't be opened or deleted. Rename their folder aside and start Docker again:
+
+```powershell
+cmd /c ren "$env:LOCALAPPDATA\Docker\run" "run.old-$(Get-Date -Format yyyyMMddHHmm)"
+cmd /c ren "$env:LOCALAPPDATA\docker-secrets-engine" "docker-secrets-engine.old-$(Get-Date -Format yyyyMMddHHmm)"
 ```
 
 Download the snapshot (~2 min, ~380 MB into `data/raw/`), then load it:
@@ -92,7 +104,7 @@ pytest
 ```
 
 ```bash
-TEST_DATABASE_URL=postgresql://mp:mp@localhost:5432/marketpulse_test pytest
+TEST_DATABASE_URL=postgresql://mp:mp@localhost:5433/marketpulse_test pytest
 ```
 
 Run a single test:
