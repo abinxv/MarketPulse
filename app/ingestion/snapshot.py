@@ -5,14 +5,16 @@ This is the ONLY step that touches the network. Everything downstream
 so results are reproducible. Going live later = re-running this on a schedule.
 
 Run: python -m app.ingestion.snapshot
+     python -m app.ingestion.snapshot --news-only   (add news to an existing snapshot)
 """
 
 import json
+import sys
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from app.ingestion import edgar, prices
+from app.ingestion import edgar, news, prices
 
 # 20 large companies across sectors: tech, finance, health, energy, consumer, industrial.
 TICKERS = [
@@ -33,6 +35,7 @@ KEEP_LATEST = {"10-K": 2, "10-Q": 4}  # 2 annual reports to compare year over ye
 EIGHT_K_LOOKBACK = timedelta(days=365)  # 8-Ks are events: keep the last year's
 PRICES_START = date(2024, 1, 1)  # covers every kept filing with room before it
 HISTORY_START = date(2024, 11, 1)  # how far back to page through EDGAR: 2 annual cycles
+NEWS_LOOKBACK = timedelta(days=365)  # Finnhub's free tier keeps about a year of news
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / "data" / "raw" / "manifest.json"
@@ -68,6 +71,19 @@ def _filing_record(ticker: str, filing: edgar.Filing, path: Path) -> dict:
     return record
 
 
+def snapshot_news(manifest: dict) -> dict:
+    """Download news for every company in the manifest and list the files in it."""
+    as_of = date.fromisoformat(manifest["as_of"])
+    manifest["news"] = []
+    for company in manifest["companies"]:
+        path = news.save_news(company["ticker"], as_of - NEWS_LOOKBACK, as_of)
+        manifest["news"].append(
+            {"ticker": company["ticker"], "path": str(path.relative_to(REPO_ROOT))}
+        )
+        print(f"{company['ticker']}: news saved")
+    return manifest
+
+
 def build_snapshot() -> dict:
     """Download everything and return the manifest (also written to disk)."""
     ticker_map = edgar.fetch_ticker_map()
@@ -100,10 +116,16 @@ def build_snapshot() -> dict:
         "filings": filings,
         "prices": price_files,
     }
+    snapshot_news(manifest)
     MANIFEST_PATH.write_text(json.dumps(manifest, indent=2))
     return manifest
 
 
 if __name__ == "__main__":
+    if "--news-only" in sys.argv:
+        m = snapshot_news(json.loads(MANIFEST_PATH.read_text()))
+        MANIFEST_PATH.write_text(json.dumps(m, indent=2))
+        print(f"News for {len(m['news'])} companies -> {MANIFEST_PATH}")
+        sys.exit()
     m = build_snapshot()
     print(f"Snapshot as of {m['as_of']}: {len(m['filings'])} filings -> {MANIFEST_PATH}")
