@@ -24,10 +24,10 @@ The system then:
 ### 1. Ingestion (scheduled)
 
 - **Filings:** SEC EDGAR 10-K / 10-Q / 8-K for ~20 tickers → clean HTML → split
-  by section (Item 1A Risk Factors, Item 7 MD&A, etc.) → chunk (500–800 tokens,
-  with overlap) → embed (sentence-transformers, `BAAI/bge-small-en-v1.5`).
+  by section (Item 1A Risk Factors, Item 7 MD&A, etc.) → chunk (≤450 tokens, 60
+  overlap; the model reads at most 512) → embed (sentence-transformers, `BAAI/bge-small-en-v1.5`).
 - **Prices:** yfinance.
-- **News:** RSS / GDELT → scored by the sentiment model.
+- **News:** Finnhub company news → scored by the sentiment model.
 
 ### 2. Storage
 

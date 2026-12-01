@@ -4,14 +4,16 @@ Give this file to a new Claude Code session (local or cloud) so it can continue
 the project without the earlier chat. Read it together with `CLAUDE.md` and
 `docs/PLAN.md`.
 
-- **Last updated:** 2026-11-29
-- **Branch:** `claude/quirky-cori-9s5osr` (all Phase 1 work is here, not on `main` yet)
+- **Last updated:** 2026-12-01
+- **Branch:** `main` (solo project: work directly on `main`; the old
+  `claude/quirky-cori-9s5osr` branch is merged)
 
 ---
 
 ## 1. Instructions for Claude (read first)
 
-- **Current state:** Phase 1 is done, reviewed and pushed. **Next up: Phase 2.**
+- **Current state:** Phases 1 and 2 are done. **Next up: Phase 3** (sentiment).
+  Suggested order after that: 4 → 5 → 6 (the RAG core), then 7–9.
 - **Claude writes all the code** (see "Learning approach" in `docs/PLAN.md`). At the end of each phase,
   hold a review: explain each module's purpose and key decisions, list known
   limitations, and give 3–4 "could you explain this in an interview?" questions.
@@ -20,10 +22,8 @@ the project without the earlier chat. Read it together with `CLAUDE.md` and
   everything reads from disk). Real-time / scheduled refresh comes in Phase 7.
 - **Keep the user updated** while building: what you're doing, why, and what
   they can learn from it.
-- **Git:** commit after each working, tested unit. Push at the end of every
-  session. Never commit `.env` or `data/`.
-- **CLAUDE.md "Current status"** still says "Day 0". Update it to the current
-  phase when you start working.
+- **Git:** commit after each working, tested unit. **Don't push: the user pushes.**
+  End each session with the list of new commits. Never commit `.env` or `data/`.
 
 ---
 
@@ -90,14 +90,29 @@ cmd /c ren "$env:LOCALAPPDATA\Docker\run" "run.old-$(Get-Date -Format yyyyMMddHH
 cmd /c ren "$env:LOCALAPPDATA\docker-secrets-engine" "docker-secrets-engine.old-$(Get-Date -Format yyyyMMddHHmm)"
 ```
 
-Download the snapshot (~2 min, ~380 MB into `data/raw/`), then load it:
+Optional but much faster: use the GPU (NVIDIA) for embeddings. The default
+`pip install` gives CPU-only PyTorch (embedding all chunks: ~2 h on CPU, ~7 min
+on an RTX 3050). Swap in the CUDA build:
 
 ```bash
-python -m app.ingestion.snapshot
-python -m app.ingestion.load
+pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu130
 ```
 
-Run the tests (the DB test is skipped unless `TEST_DATABASE_URL` is set):
+Download the snapshot, then load it and embed the chunks. Filings and prices
+take ~2 min (~380 MB into `data/raw/`); news needs `FINNHUB_API_KEY` in `.env`
+and takes ~1–1.5 h (Finnhub's free tier allows 60 calls/minute). The first
+load and embed download the bge-small model (~130 MB).
+
+```bash
+python -m app.ingestion.snapshot              # or --news-only to add just news
+python -m app.ingestion.load                  # documents, sections, chunks, prices, news
+python -m app.ingestion.embed                 # embeddings for chunks that lack one
+```
+
+All three can be re-run safely: load skips unchanged sections, and embed only
+fills missing vectors (an interrupted run resumes where it stopped).
+
+Run the tests (DB tests are skipped unless `TEST_DATABASE_URL` is set):
 
 ```bash
 pytest
@@ -113,15 +128,16 @@ Run a single test:
 pytest tests/test_sections.py::test_10k_keeps_body_not_table_of_contents
 ```
 
-Expected after loading: 385 filings (40 10-K, 80 10-Q, 265 8-K), 21 price
-series (20 tickers + SPY), 23 tests passing.
+Expected after loading: 385 filings (40 10-K, 80 10-Q, 265 8-K), 21,547 chunks
+(all embedded), 21 price series (20 tickers + SPY), 249,697 news articles,
+44 tests passing.
 
 ### Start Claude locally
 
 - **Desktop app:** Claude Code → open the `MarketPulse` folder → new session.
 - **Terminal:** run `claude` inside the `MarketPulse` folder.
 
-Then say something like: *"Read docs/HANDOFF.md and start Phase 2."*
+Then say something like: *"Read docs/HANDOFF.md and start Phase 3."*
 
 ---
 
@@ -130,8 +146,8 @@ Then say something like: *"Read docs/HANDOFF.md and start Phase 2."*
 | Phase | Goal | Main modules |
 |---|---|---|
 | **1 ✅** | Filings + prices for 20 tickers in Postgres | `db.py`, `edgar.py`, `sections.py`, `prices.py`, `snapshot.py`, `load.py` |
-| **2 ← next** | Chunks, embeddings, full-text index, news | `chunker.py`, embeddings (`BAAI/bge-small-en-v1.5`) in pgvector, `tsvector` index, `news.py` |
-| 3 | Sentiment: TF-IDF + LogReg baseline vs FinBERT on Financial PhraseBank (macro-F1); best model scores all news | `ml/sentiment.py` |
+| **2 ✅** | Chunks, embeddings, full-text index, news | `chunker.py`, `embed.py` (`BAAI/bge-small-en-v1.5`) in pgvector, `tsvector` index, `news.py` |
+| **3 ← next** | Sentiment: TF-IDF + LogReg baseline vs FinBERT on Financial PhraseBank (macro-F1); best model scores all news | `ml/sentiment.py` |
 | 4 | Hybrid retrieval (vector + full-text, merged with RRF, filters for ticker/form/date); 50 eval questions; recall@5 | `retrieval/search.py`, `evals/questions.jsonl` |
 | 5 | Cited answer generation + citation checker + citation-accuracy metric | `agent/verify.py` (pick the LLM provider here) |
 | 6 | Agent loop + tools (`search_documents`, `compare_filings`, `get_prices`, `price_reaction`, `sentiment_summary`) | `agent/loop.py`, `agent/tools.py` |
@@ -196,29 +212,76 @@ WMT KO DIS BA, plus SPY as the market benchmark.
 
 ---
 
-## 5. Data sources and keys
+## 5. What Phase 2 built
+
+```
+snapshot.py ──(Finnhub)──> data/raw/news/<TICKER>.json
+load.py     ──> chunks (text, tsvector) + news         (chunker.py does the splitting)
+embed.py    ──> chunks.embedding  (bge-small, GPU if available)
+```
+
+| Module | Purpose |
+|---|---|
+| `app/ingestion/chunker.py` | Pure logic. Splits section text into sentences (paragraph breaks kept) and packs them into chunks of ≤450 bge tokens, repeating up to 60 tokens of whole sentences from the previous chunk. Too-long sentences are cut into word runs. The token counter is injected (tests use word counts). |
+| `app/ingestion/embed.py` | Embeds chunks where `embedding IS NULL`, 256 per batch, committed per batch (resumable). The model reads a short header (`Company (TICKER) form, Item X: title`) + the chunk; only the chunk text is stored. Vectors are normalized. The encoder is injected (tests use a fake). |
+| `app/ingestion/news.py` | Finnhub client. Key sent as a header. 7-day windows, halved while a call returns ≥200 articles (Finnhub silently caps a call at ~250). `parse_news` is pure: dedupes, converts to UTC, drops empty headlines. |
+| `app/ingestion/load.py` | Now also: leaves unchanged sections alone (so chunks and embeddings survive a reload), chunks sections that have no chunks, upserts news without touching sentiment columns. |
+| `app/db.py` | `chunks`: `vector(384)` + HNSW (`vector_cosine_ops`), generated `tsv` + GIN, `(ticker, form, filed_at)` index; ticker/form/item/filed_at are copied in so filtered search needs no joins. `news`: unique on `(ticker, finnhub_id)`, empty `sentiment` / `sentiment_score` for Phase 3. |
+
+### Key decisions
+
+- **450 / 60 tokens**, not the plan's 500–800: bge-small ignores everything past 512 tokens.
+- **Token counts are exact** (checked on 500 random chunks): BERT tokenizers split on
+  whitespace first, so summing per-sentence counts equals counting the whole chunk.
+- **Cross-reference section tagging accepted** (see Phase 1 limitations): the text is
+  still searchable; only section filters miss it.
+- **Search queries must use bge's query prefix** in Phase 4:
+  `"Represent this sentence for searching relevant passages: "`. Chunks are embedded without it.
+
+### Results
+
+- 21,547 chunks (10-K 10,778, 10-Q 10,061, 8-K 708), average ~410 tokens, max 450.
+- 249,697 news articles for 20 tickers, 2025-12-06 to 2026-11-27 (news on 332–357 of 357
+  days per ticker; NVDA alone has ~51k).
+- Sanity check: a semantic search for "exposed to rising interest rates" returns
+  AAPL and DIS Item 7A (Market Risk) chunks.
+
+### Known limitations
+
+- **Page-header noise** ("Table of Contents") inside some chunks.
+- **Near-duplicate chunks** across years (this year's and last year's 10-K share text);
+  Phase 4 retrieval may want to prefer the newest or dedupe.
+- **Financial tables** become runs of short numeric lines; these chunks embed poorly.
+- **Simple sentence splitter**: abbreviations like "U.S. Government" can cause a split.
+- **Days with more than ~250 articles** for one ticker still lose some (can't split
+  below a day): 22 NVDA days hit the cap; no other ticker does.
+- **Re-chunking after changing chunk size** needs `TRUNCATE chunks` (load only chunks
+  sections that have none), then a full re-embed.
+
+---
+
+## 6. Data sources and keys
 
 | Source | Used for | Key? |
 |---|---|---|
 | SEC EDGAR | Filing text | No key. Needs `SEC_USER_AGENT` with name + email. |
 | Yahoo Finance (yfinance) | Daily prices | No key (unofficial; can rate-limit). |
-| Finnhub | **Planned** for news (Phase 2) and live quotes/news (Phase 7) | Yes. Put it in `.env` as `FINNHUB_API_KEY`, never in code. |
+| Finnhub | Company news (Phase 2); live quotes/news later (Phase 7) | Yes. In `.env` as `FINNHUB_API_KEY`, never in code. Free tier: ~1 year of news, 60 calls/min, ≤~250 articles per call. |
 | Alpha Vantage | Not used for now (only extra: ready-made sentiment scores) | Optional |
 
-⚠️ The Finnhub and Alpha Vantage keys were pasted into a chat earlier.
-**Regenerate both** before using them.
+⚠️ The old Alpha Vantage key was pasted into a chat earlier: regenerate it before
+using it. (The Finnhub key was replaced on 2026-12-01.)
 
 Neither Finnhub nor Alpha Vantage provides filing text, so SEC stays the source for filings.
 
 ---
 
-## 6. Phase 2 checklist (next session)
+## 7. Phase 3 checklist (next session)
 
-- [ ] `chunker.py`: split each section into 500–800 token chunks with overlap;
-      each chunk keeps `document_id`, `ticker`, `form`, `item`, `filed_at`, `url`.
-- [ ] `chunks` table with a pgvector `embedding` column + `tsvector` full-text column and indexes.
-- [ ] Embed chunks with `BAAI/bge-small-en-v1.5` (sentence-transformers).
-- [ ] `news.py`: company news per ticker (Finnhub) into the snapshot + a `news` table.
-- [ ] Tests for chunking (sizes, overlap, metadata) and news parsing.
-- [ ] Decide how to handle the cross-reference-layout limitation (above) before chunking, or accept it.
-- [ ] End-of-phase review + update `CLAUDE.md` status + commit + push.
+- [ ] Get Financial PhraseBank (labelled financial sentences); fixed train/test split.
+- [ ] Baseline: TF-IDF + Logistic Regression; report macro-F1 on the test split.
+- [ ] FinBERT (`ProsusAI/finbert`) on the same test split; compare macro-F1.
+- [ ] Score every row in `news` (headline, maybe + summary) with the better model;
+      fill `sentiment` and `sentiment_score` (GPU is available: CUDA PyTorch).
+- [ ] Tests for the metric code and the scoring/DB update (fake model, like `embed.py`).
+- [ ] End-of-phase review + update `CLAUDE.md` status + commit (the user pushes).

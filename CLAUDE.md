@@ -33,7 +33,7 @@ Streamlit, Docker.
 
 ## Current status
 
-Phase 1 done; Phase 2 next. See [docs/HANDOFF.md](docs/HANDOFF.md) for the phase plan,
+Phases 1–2 done; Phase 3 (sentiment) next. See [docs/HANDOFF.md](docs/HANDOFF.md) for the phase plan,
 setup steps, decisions and known limitations.
 
 ## Agent skills
