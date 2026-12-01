@@ -156,22 +156,14 @@ Cut in this order:
 
 **Never cut the evals or the citation check.**
 
-## Learning split
+## Learning approach
 
-**I write these myself** (Claude gives signatures + hints only, then reviews):
+Claude writes all the code, including the core logic (DB schema, chunker,
+sentiment baseline + metrics, RRF + recall@k, citation checker, agent loop,
+unexplained-move logic).
 
-- DB schema
-- Chunker
-- Sentiment baseline + metrics
-- RRF + recall@k
-- Citation checker
-- Agent loop
-- Unexplained-move logic
+So I can still defend every line in interviews, each phase ends with a review:
 
-**Claude may fully write:**
-
-- Docker / CI YAML
-- HTML cleaning
-- Streamlit / Plotly
-- Test scaffolding
-- README formatting
+- the purpose of each module and the key decisions behind it,
+- known limitations,
+- 3–4 "could you explain this in an interview?" questions.

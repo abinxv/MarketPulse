@@ -14,6 +14,7 @@ load_dotenv()
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
+SUBMISSIONS_PAGE_URL = "https://data.sec.gov/submissions/{name}"  # older filings
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik_int}/{accession}/{doc}"
 
 # <repo>/data/raw, anchored to this file so it works from any working directory.
@@ -36,6 +37,7 @@ class Filing:
     accession: str
     primary_doc: str
     filed_at: date
+    report_date: date | None  # period end for 10-K/10-Q, event date for 8-K
     url: str
 
 
@@ -104,9 +106,43 @@ def ticker_to_cik(ticker: str, ticker_map: dict[str, str] | None = None) -> str:
         raise ValueError(f"Unknown ticker: {ticker}") from None
 
 
-def list_filings(cik: str, form: str) -> list[Filing]:
-    """List a company's recent filings of one form type (e.g. "10-K"), newest first."""
-    recent = _get(SUBMISSIONS_URL.format(cik=cik)).json()["filings"]["recent"]
+def merge_pages(submissions: dict, pages: list[dict]) -> dict:
+    """Append older-filing pages to submissions["filings"]["recent"] (pure function).
+
+    "recent" holds only the newest ~1000 filings. Busy filers (big banks file
+    thousands of prospectuses) push their 10-Ks out of it into extra pages,
+    which have the same columns. Pages come newest first, so order is kept.
+    """
+    recent = {col: list(values) for col, values in submissions["filings"]["recent"].items()}
+    for page in pages:
+        for col in recent:
+            recent[col] += page.get(col, [""] * len(page["form"]))
+    return {**submissions, "filings": {**submissions["filings"], "recent": recent}}
+
+
+def fetch_submissions(cik: str, since: date | None = None) -> dict:
+    """Download a company's EDGAR submission history (name, filings, ...).
+
+    With `since`, also fetch the older pages that reach back to that date.
+    """
+    submissions = _get(SUBMISSIONS_URL.format(cik=cik)).json()
+    if since is None:
+        return submissions
+    pages = [
+        _get(SUBMISSIONS_PAGE_URL.format(name=f["name"])).json()
+        for f in submissions["filings"].get("files", [])
+        if date.fromisoformat(f["filingTo"]) >= since
+    ]
+    return merge_pages(submissions, pages)
+
+
+def parse_filings(submissions: dict, form: str) -> list[Filing]:
+    """Pull one form type (e.g. "10-K") out of a submissions JSON, newest first.
+
+    Pure function (no network), so it can be tested with a small sample dict.
+    """
+    cik = submissions["cik"]
+    recent = submissions["filings"]["recent"]
 
     # "recent" is column-oriented (one list per field), so zip the columns into rows.
     rows = zip(
@@ -114,6 +150,7 @@ def list_filings(cik: str, form: str) -> list[Filing]:
         recent["accessionNumber"],
         recent["primaryDocument"],
         recent["filingDate"],
+        recent["reportDate"],
     )
     return [
         Filing(
@@ -121,15 +158,37 @@ def list_filings(cik: str, form: str) -> list[Filing]:
             accession=accession,
             primary_doc=primary_doc,
             filed_at=date.fromisoformat(filing_date),
+            report_date=date.fromisoformat(report_date) if report_date else None,
             url=ARCHIVE_URL.format(
                 cik_int=int(cik),  # archive paths use the CIK without leading zeros
                 accession=accession.replace("-", ""),  # and the accession without dashes
                 doc=primary_doc,
             ),
         )
-        for row_form, accession, primary_doc, filing_date in rows
+        for row_form, accession, primary_doc, filing_date, report_date in rows
         if row_form == form
     ]
+
+
+def list_filings(cik: str, form: str) -> list[Filing]:
+    """List a company's recent filings of one form type, newest first."""
+    return parse_filings(fetch_submissions(cik), form)
+
+
+def raw_path(ticker: str, filing: Filing) -> Path:
+    """Where a filing's raw HTML lives on disk: data/raw/<TICKER>/<form>_<date>_<acc>.html."""
+    filename = f"{filing.form}_{filing.filed_at}_{filing.accession}.html".replace("/", "-")
+    return RAW_DIR / ticker.upper() / filename
+
+
+def download_filing(ticker: str, filing: Filing) -> Path:
+    """Save a filing's primary document to disk. Skips files already downloaded,
+    so an interrupted snapshot can simply be re-run."""
+    path = raw_path(ticker, filing)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(_get(filing.url).content)
+    return path
 
 
 def download_latest(ticker: str, form: str) -> Path:
@@ -137,13 +196,7 @@ def download_latest(ticker: str, form: str) -> Path:
     filings = list_filings(ticker_to_cik(ticker), form)
     if not filings:
         raise ValueError(f"No {form} filings found for {ticker}")
-    latest = filings[0]  # EDGAR returns newest first
-
-    filename = f"{form}_{latest.filed_at}_{latest.accession}.html".replace("/", "-")
-    path = RAW_DIR / ticker.upper() / filename
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(_get(latest.url).content)
-    return path
+    return download_filing(ticker, filings[0])  # EDGAR returns newest first
 
 
 if __name__ == "__main__":
