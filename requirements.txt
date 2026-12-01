@@ -8,3 +8,5 @@ lxml
 pytest
 streamlit
 plotly
+sentence-transformers
+pgvector

@@ -1,7 +1,7 @@
-"""Database connection and schema setup (Postgres).
+"""Database connection and schema setup (Postgres + pgvector).
 
-Phase 1 tables only: companies, documents, sections, prices.
-chunks (with pgvector embeddings) and news arrive in Phase 2.
+Phase 1: companies, documents, sections, prices.
+Phase 2: chunks (embeddings + full-text), news.
 """
 
 import os
@@ -57,6 +57,48 @@ CREATE TABLE IF NOT EXISTS prices (
     volume    BIGINT,
     PRIMARY KEY (ticker, date)
 );
+
+-- Search units cut from sections (chunker.py). ticker/form/item/filed_at are
+-- copied from the document and section so filtered searches need no joins.
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE IF NOT EXISTS chunks (
+    id          SERIAL PRIMARY KEY,  -- the chunk_id that answers cite
+    section_id  INTEGER NOT NULL REFERENCES sections (id) ON DELETE CASCADE,
+    document_id INTEGER NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    ticker      TEXT NOT NULL,
+    form        TEXT NOT NULL,
+    item        TEXT NOT NULL,
+    filed_at    DATE NOT NULL,
+    position    INTEGER NOT NULL,  -- order within the section
+    text        TEXT NOT NULL,
+    token_count INTEGER NOT NULL,
+    embedding   vector(384),       -- bge-small-en-v1.5, normalized; NULL until embed.py runs
+    -- Full-text index input, kept in sync by Postgres itself.
+    tsv         tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED,
+    UNIQUE (section_id, position)
+);
+-- HNSW: approximate nearest-neighbour index for vector search (cosine distance).
+CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw
+    ON chunks USING hnsw (embedding vector_cosine_ops);
+-- GIN: inverted index for keyword search over tsv.
+CREATE INDEX IF NOT EXISTS chunks_tsv_gin ON chunks USING gin (tsv);
+CREATE INDEX IF NOT EXISTS chunks_ticker_form_filed ON chunks (ticker, form, filed_at);
+
+-- Company news (Finnhub). Sentiment columns stay empty until Phase 3 scores them.
+CREATE TABLE IF NOT EXISTS news (
+    id              SERIAL PRIMARY KEY,
+    finnhub_id      BIGINT NOT NULL,
+    ticker          TEXT NOT NULL REFERENCES companies (ticker),
+    published_at    TIMESTAMPTZ NOT NULL,
+    source          TEXT NOT NULL,
+    headline        TEXT NOT NULL,
+    summary         TEXT NOT NULL,
+    url             TEXT NOT NULL,
+    sentiment       TEXT,              -- Phase 3: positive / negative / neutral
+    sentiment_score DOUBLE PRECISION,  -- Phase 3: model confidence
+    UNIQUE (ticker, finnhub_id)        -- one article can be about several tickers
+);
+CREATE INDEX IF NOT EXISTS news_ticker_published ON news (ticker, published_at DESC);
 """
 
 

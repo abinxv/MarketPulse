@@ -1,6 +1,8 @@
 """Load the on-disk snapshot (data/raw/manifest.json) into Postgres.
 
 No network. Idempotent: re-running updates rows instead of duplicating them.
+Steps: companies -> documents + sections -> chunks -> prices -> news.
+Embeddings are a separate, slower step: python -m app.ingestion.embed
 
 Run: python -m app.ingestion.load
 """
@@ -11,7 +13,8 @@ from pathlib import Path
 import psycopg
 
 from app.db import connect, init_db
-from app.ingestion import prices
+from app.ingestion import news, prices
+from app.ingestion.chunker import TokenCounter, chunk_text
 from app.ingestion.sections import html_to_text, split_sections
 from app.ingestion.snapshot import MANIFEST_PATH, REPO_ROOT
 
@@ -41,16 +44,54 @@ def upsert_document(conn: psycopg.Connection, filing: dict) -> int:
 
 
 def replace_sections(conn: psycopg.Connection, document_id: int, html: bytes, form: str) -> int:
-    """Re-split a filing and replace its sections; return how many were found."""
+    """Re-split a filing and replace its sections; return how many were found.
+
+    Unchanged sections are left alone: replacing them would delete their chunks
+    (ON DELETE CASCADE) and force a slow re-embed for no reason.
+    """
     sections = split_sections(html_to_text(html), form)
+    new_rows = [(s.item, s.title, s.position, s.text) for s in sections]
+    old_rows = conn.execute(
+        "SELECT item, title, position, text FROM sections WHERE document_id = %s ORDER BY position",
+        (document_id,),
+    ).fetchall()
+    if old_rows == new_rows:
+        return len(sections)
+
     conn.execute("DELETE FROM sections WHERE document_id = %s", (document_id,))
     with conn.cursor() as cur:
         cur.executemany(
             """INSERT INTO sections (document_id, item, title, position, text)
                VALUES (%s, %s, %s, %s, %s)""",
-            [(document_id, s.item, s.title, s.position, s.text) for s in sections],
+            [(document_id, *row) for row in new_rows],
         )
     return len(sections)
+
+
+def chunk_new_sections(conn: psycopg.Connection, count_tokens: TokenCounter | None = None) -> int:
+    """Chunk every section that has no chunks yet; return how many chunks were added."""
+    sections = conn.execute(
+        """SELECT s.id, s.document_id, d.ticker, d.form, s.item, d.filed_at, s.text
+           FROM sections s JOIN documents d ON d.id = s.document_id
+           WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.section_id = s.id)
+           ORDER BY s.document_id, s.position"""  # chunk ids follow reading order
+    ).fetchall()
+    added = 0
+    with conn.cursor() as cur:
+        for section_id, document_id, ticker, form, item, filed_at, text in sections:
+            chunks = chunk_text(text, count_tokens=count_tokens)
+            cur.executemany(
+                """INSERT INTO chunks (section_id, document_id, ticker, form, item, filed_at,
+                                       position, text, token_count)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                [
+                    (section_id, document_id, ticker, form, item, filed_at,
+                     c.position, c.text, c.token_count)
+                    for c in chunks
+                ],
+            )  # fmt: skip
+            added += len(chunks)
+    return added
 
 
 def upsert_prices(conn: psycopg.Connection, ticker: str, rows: list[tuple]) -> None:
@@ -67,8 +108,33 @@ def upsert_prices(conn: psycopg.Connection, ticker: str, rows: list[tuple]) -> N
         )
 
 
-def load_snapshot(conn: psycopg.Connection, manifest: dict, root: Path = REPO_ROOT) -> None:
-    """Load everything in the manifest. Paths in it are relative to root."""
+def upsert_news(conn: psycopg.Connection, items: list[news.NewsItem]) -> None:
+    """Insert or update articles. Sentiment columns are never touched here (Phase 3 owns them)."""
+    with conn.cursor() as cur:
+        cur.executemany(
+            """INSERT INTO news (finnhub_id, ticker, published_at, source, headline, summary, url)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (ticker, finnhub_id) DO UPDATE SET
+                   published_at = EXCLUDED.published_at, source = EXCLUDED.source,
+                   headline = EXCLUDED.headline, summary = EXCLUDED.summary,
+                   url = EXCLUDED.url""",
+            [
+                (n.finnhub_id, n.ticker, n.published_at, n.source, n.headline, n.summary, n.url)
+                for n in items
+            ],
+        )
+
+
+def load_snapshot(
+    conn: psycopg.Connection,
+    manifest: dict,
+    root: Path = REPO_ROOT,
+    count_tokens: TokenCounter | None = None,
+) -> None:
+    """Load everything in the manifest. Paths in it are relative to root.
+
+    count_tokens: the chunker's token counter (default: the bge tokenizer).
+    """
     init_db(conn)
     for company in manifest["companies"]:
         upsert_company(conn, company)
@@ -79,6 +145,7 @@ def load_snapshot(conn: psycopg.Connection, manifest: dict, root: Path = REPO_RO
         html = (root / filing["path"]).read_bytes()
         if replace_sections(conn, doc_id, html, filing["form"]) == 0:
             no_sections.append(filing["path"])
+    new_chunks = chunk_new_sections(conn, count_tokens)
 
     for entry in manifest["prices"]:
         df = prices.read_prices(root / entry["path"])
@@ -88,7 +155,16 @@ def load_snapshot(conn: psycopg.Connection, manifest: dict, root: Path = REPO_RO
         ]
         upsert_prices(conn, entry["ticker"], rows)
 
-    print(f"Loaded {len(manifest['filings'])} filings, {len(manifest['prices'])} price series.")
+    articles = 0
+    for entry in manifest.get("news", []):  # snapshots made before Phase 2 have no news
+        items = news.parse_news(json.loads((root / entry["path"]).read_text()), entry["ticker"])
+        upsert_news(conn, items)
+        articles += len(items)
+
+    print(
+        f"Loaded {len(manifest['filings'])} filings ({new_chunks} new chunks), "
+        f"{len(manifest['prices'])} price series, {articles} news articles."
+    )
     if no_sections:
         print(f"WARNING: no sections found in {len(no_sections)} filings, e.g. {no_sections[0]}")
 

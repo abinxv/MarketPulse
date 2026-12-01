@@ -1,18 +1,14 @@
 """Tests for the viewer's queries. Pure calculations run offline; the SQL test
-needs TEST_DATABASE_URL (a throwaway database, as in test_load.py)."""
+needs TEST_DATABASE_URL (the `db` fixture in conftest.py)."""
 
-import os
 from pathlib import Path
 
 import pandas as pd
 import psycopg
-import pytest
 
 from app.ingestion.load import load_snapshot
-from tests.test_load import FILING_HTML, PRICES_CSV
+from tests.test_load import FILING_HTML, PRICES_CSV, words
 from ui import queries as q
-
-TEST_DB = os.getenv("TEST_DATABASE_URL")
 
 
 def _prices(rows: list[tuple[str, str, float]]) -> pd.DataFrame:
@@ -53,8 +49,7 @@ def test_filing_markers_empty_inputs() -> None:
     assert q.filing_markers(pd.DataFrame(), pd.DataFrame(), "adj_close").empty
 
 
-@pytest.mark.skipif(not TEST_DB, reason="TEST_DATABASE_URL not set")
-def test_queries_on_loaded_snapshot(tmp_path: Path) -> None:
+def test_queries_on_loaded_snapshot(db: psycopg.Connection, tmp_path: Path) -> None:
     (tmp_path / "f.html").write_text(FILING_HTML)
     (tmp_path / "p.csv").write_text(PRICES_CSV)
     manifest = {
@@ -66,21 +61,20 @@ def test_queries_on_loaded_snapshot(tmp_path: Path) -> None:
         }],
         "prices": [{"ticker": "AAA", "path": "p.csv"}],
     }  # fmt: skip
-    with psycopg.connect(TEST_DB) as conn:
-        conn.execute("DROP TABLE IF EXISTS sections, documents, prices, companies CASCADE")
-        load_snapshot(conn, manifest, root=tmp_path)
+    conn = db
+    load_snapshot(conn, manifest, root=tmp_path, count_tokens=words)
 
-        assert q.tickers(conn) == ["AAA"]
-        counts = q.filing_counts(conn)
-        assert counts.loc[0, "10-K"] == 1
-        coverage = q.section_coverage(conn).iloc[0]
-        assert (coverage["filings"], coverage["risk_factors"], coverage["mdna"]) == (1, 1, 1)
+    assert q.tickers(conn) == ["AAA"]
+    counts = q.filing_counts(conn)
+    assert counts.loc[0, "10-K"] == 1
+    coverage = q.section_coverage(conn).iloc[0]
+    assert (coverage["filings"], coverage["risk_factors"], coverage["mdna"]) == (1, 1, 1)
 
-        filings = q.list_filings(conn, "AAA")
-        assert filings.loc[0, "sections"] == 2
-        sections = q.get_sections(conn, int(filings.loc[0, "id"]))
-        assert sections["item"].tolist() == ["1A", "7"]
+    filings = q.list_filings(conn, "AAA")
+    assert filings.loc[0, "sections"] == 2
+    sections = q.get_sections(conn, int(filings.loc[0, "id"]))
+    assert sections["item"].tolist() == ["1A", "7"]
 
-        prices = q.get_prices(conn, ["AAA"])
-        assert len(prices) == 2
-        assert str(q.data_range(conn)["last_price"]) == "2026-11-25"
+    prices = q.get_prices(conn, ["AAA"])
+    assert len(prices) == 2
+    assert str(q.data_range(conn)["last_price"]) == "2026-11-25"
