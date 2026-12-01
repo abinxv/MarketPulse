@@ -21,7 +21,10 @@ NEWS_URL = "https://finnhub.io/api/v1/company-news"
 NEWS_DIR = Path(__file__).resolve().parents[2] / "data" / "raw" / "news"
 
 MIN_INTERVAL = 1.1  # seconds between calls: under the free tier's 60/minute
-WINDOW = timedelta(days=30)  # one call returns a limited number of articles: ask month by month
+WINDOW = timedelta(days=7)  # first request size; busy windows are split further
+# One call returns at most ~250 articles (the newest), silently dropping the rest.
+# A result this big may be cut off, so the window is split in half and re-asked.
+SPLIT_AT = 200
 MAX_RETRIES = 3
 TIMEOUT = 30
 
@@ -77,15 +80,27 @@ def _get_json(params: dict[str, str]) -> list[dict]:
     raise RuntimeError(f"Finnhub news for {params['symbol']} failed") from error
 
 
+def fetch_window(ticker: str, start: date, end: date) -> list[dict]:
+    """Raw articles for start..end; splits the window while results look cut off.
+
+    A single day that still hits the cap is kept as is (it can't be split).
+    """
+    articles = _get_json({"symbol": ticker, "from": start.isoformat(), "to": end.isoformat()})
+    if len(articles) < SPLIT_AT or start == end:
+        return articles
+    middle = start + (end - start) // 2
+    return fetch_window(ticker, start, middle) + fetch_window(
+        ticker, middle + timedelta(days=1), end
+    )
+
+
 def fetch_news(ticker: str, start: date, end: date) -> list[dict]:
-    """All raw articles for start..end (inclusive), one call per 30-day window."""
+    """All raw articles for start..end (inclusive), in 7-day windows."""
     articles: list[dict] = []
     window_start = start
     while window_start <= end:
         window_end = min(window_start + WINDOW - timedelta(days=1), end)
-        articles += _get_json(
-            {"symbol": ticker, "from": window_start.isoformat(), "to": window_end.isoformat()}
-        )
+        articles += fetch_window(ticker, window_start, window_end)
         window_start = window_end + timedelta(days=1)
     return articles
 
